@@ -19,6 +19,25 @@ let extensionBundleIdentifier = Bundle.main.builtInPlugInsURL
     .flatMap { Bundle(url: $0.appendingPathComponent("Shield Extension.appex"))?.bundleIdentifier }
     ?? "io.github.livid.Shield.Extension"
 
+private struct ExtensionReports {
+    var blocked = 0
+    var bytes = 0
+    var allowedOnEveryWebsite: Bool?
+
+    static func load() -> ExtensionReports {
+        guard let suite = sharedSuiteName, let shared = UserDefaults(suiteName: suite) else {
+            return ExtensionReports()
+        }
+        let reports = (shared.dictionary(forKey: "reports") ?? [:]).values.compactMap { $0 as? [String: Any] }
+        let blocked = reports.reduce(0) { $0 + ($1["blocked"] as? Int ?? 0) }
+        let bytes = reports.reduce(0) { $0 + ($1["bytes"] as? Int ?? 0) }
+        // Website access is set per profile; go by the profile that was used last.
+        let updated = { (report: [String: Any]) in report["updated"] as? Date ?? .distantPast }
+        let allowed = reports.max { updated($0) < updated($1) }?["allSites"] as? Bool
+        return ExtensionReports(blocked: blocked, bytes: bytes, allowedOnEveryWebsite: allowed)
+    }
+}
+
 @main
 struct ShieldApp: App {
     var body: some Scene {
@@ -28,12 +47,27 @@ struct ShieldApp: App {
 
 struct StatusView: View {
 
-    @State private var blocked = 0
-    @State private var bytes = 0
+    @State private var blocked: Int
+    @State private var bytes: Int
     /// nil until the extension has reported, which it does each time Safari starts it.
     @State private var allowedOnEveryWebsite: Bool?
     /// nil before iOS 26.2, which can't say.
     @State private var extensionEnabled: Bool?
+    /// False until the first async status check finishes on iOS 26.2+, so the view doesn't flash
+    /// a reminder before Safari answers.
+    @State private var hasCheckedStatus: Bool
+
+    init() {
+        let initial = ExtensionReports.load()
+        _blocked = State(initialValue: initial.blocked)
+        _bytes = State(initialValue: initial.bytes)
+        _allowedOnEveryWebsite = State(initialValue: initial.allowedOnEveryWebsite)
+        if #available(iOS 26.2, *) {
+            _hasCheckedStatus = State(initialValue: false)
+        } else {
+            _hasCheckedStatus = State(initialValue: true)
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -59,36 +93,38 @@ struct StatusView: View {
                     }
                 }
 
-                if sharedSuiteName == nil, extensionEnabled == true {
-                    // No app group, so no reports: website access can't be known, and reminding
-                    // about it forever would only mislead.
-                    VStack(spacing: 8) {
-                        Label("Shield is on in Safari.", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text("This copy of Shield was signed without its app group, so this window can’t show the totals or whether Shield is allowed on every website. Blocking doesn’t need the app group: just check that “All Websites” is set to Allow in Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if canOpenSettings {
-                        Button("Open Settings", action: openSettings)
-                    }
-                } else {
-                    // Without the system's word on it, no report yet means the extension is off.
-                    switch (extensionEnabled ?? (allowedOnEveryWebsite != nil), allowedOnEveryWebsite) {
-                    case (true, true?):
-                        Label("Shield is allowed on every website.", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                if hasCheckedStatus {
+                    if sharedSuiteName == nil, extensionEnabled == true {
+                        // No app group, so no reports: website access can't be known, and reminding
+                        // about it forever would only mislead.
+                        VStack(spacing: 8) {
+                            Label("Shield is on in Safari.", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            Text("This copy of Shield was signed without its app group, so this window can’t show the totals or whether Shield is allowed on every website. Blocking doesn’t need the app group: just check that “All Websites” is set to Allow in Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         if canOpenSettings {
                             Button("Open Settings", action: openSettings)
                         }
-                    case (true, _):
-                        reminder(
-                            title: Text("Allow Shield on every website"),
-                            steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, set “All Websites” to Allow. Until then Safari asks site by site, and Shield can’t hide ads on sites it hasn’t been allowed on."))
-                    case (false, _):
-                        reminder(
-                            title: Text("Turn on Shield in Safari"),
-                            steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, turn on “Allow Extension”. Then set “All Websites” to Allow."))
+                    } else {
+                        // Without the system's word on it, no report yet means the extension is off.
+                        switch (extensionEnabled ?? (allowedOnEveryWebsite != nil), allowedOnEveryWebsite) {
+                        case (true, true?):
+                            Label("Shield is allowed on every website.", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            if canOpenSettings {
+                                Button("Open Settings", action: openSettings)
+                            }
+                        case (true, _):
+                            reminder(
+                                title: Text("Allow Shield on every website"),
+                                steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, set “All Websites” to Allow. Until then Safari asks site by site, and Shield can’t hide ads on sites it hasn’t been allowed on."))
+                        case (false, _):
+                            reminder(
+                                title: Text("Turn on Shield in Safari"),
+                                steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, turn on “Allow Extension”. Then set “All Websites” to Allow."))
+                        }
                     }
                 }
             }
@@ -122,13 +158,12 @@ struct StatusView: View {
         if #available(iOS 26.2, *) {
             extensionEnabled = (try? await SFSafariExtensionManager.stateOfExtension(withIdentifier: extensionBundleIdentifier))?.isEnabled
         }
-        guard let suite = sharedSuiteName, let shared = UserDefaults(suiteName: suite) else { return }
-        let reports = (shared.dictionary(forKey: "reports") ?? [:]).values.compactMap { $0 as? [String: Any] }
-        blocked = reports.reduce(0) { $0 + ($1["blocked"] as? Int ?? 0) }
-        bytes = reports.reduce(0) { $0 + ($1["bytes"] as? Int ?? 0) }
-        // Website access is set per profile; go by the profile that was used last.
-        let updated = { (report: [String: Any]) in report["updated"] as? Date ?? .distantPast }
-        allowedOnEveryWebsite = reports.max { updated($0) < updated($1) }?["allSites"] as? Bool
+        guard !Task.isCancelled else { return }
+        let reports = ExtensionReports.load()
+        blocked = reports.blocked
+        bytes = reports.bytes
+        allowedOnEveryWebsite = reports.allowedOnEveryWebsite
+        hasCheckedStatus = true
     }
 
     private var savedText: String {
