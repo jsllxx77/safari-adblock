@@ -45,6 +45,28 @@
         }
       }
     },
+    "Checking website access…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ウェブサイトへのアクセスを確認中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查网站权限…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在檢查網站權限⋯"
+          }
+        }
+      }
+    },
     "In Safari Settings → Extensions → Shield, click Edit Websites…, then set “When visiting other websites” to Allow. Until then Safari asks site by site, and Shield can’t hide ads on sites it hasn’t been allowed on.": {
       "localizations": {
         "ja": {
@@ -327,6 +349,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已節省的流量"
+          }
+        }
+      }
+    },
+    "Website access status is unavailable.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ウェブサイトへのアクセス状態を確認できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认网站权限。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫時無法確認網站權限。"
           }
         }
       }

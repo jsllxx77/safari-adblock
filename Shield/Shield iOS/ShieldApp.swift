@@ -38,6 +38,26 @@ private struct ExtensionReports {
     }
 }
 
+private enum PermissionStatus {
+    case checking, enabledWithoutReports, unavailable, allowed, needsWebsiteAccess, disabled
+
+    static func resolve(extensionEnabled: Bool?, allSites: Bool?, hasAppGroup: Bool) -> Self {
+        if extensionEnabled == false { return .disabled }
+        if !hasAppGroup {
+            return extensionEnabled == true ? .enabledWithoutReports : .unavailable
+        }
+        // SafariServices only checks the extension switch. A missing website report
+        // is not a denial, including on iOS versions without the switch API.
+        guard let allSites else { return .checking }
+        return allSites ? .allowed : .needsWebsiteAccess
+    }
+}
+
+private struct StatusSnapshot {
+    var reports: ExtensionReports
+    var permission: PermissionStatus
+}
+
 @main
 struct ShieldApp: App {
     var body: some Scene {
@@ -47,27 +67,7 @@ struct ShieldApp: App {
 
 struct StatusView: View {
 
-    @State private var blocked: Int
-    @State private var bytes: Int
-    /// nil until the extension has reported, which it does each time Safari starts it.
-    @State private var allowedOnEveryWebsite: Bool?
-    /// nil before iOS 26.2, which can't say.
-    @State private var extensionEnabled: Bool?
-    /// False until the first async status check finishes on iOS 26.2+, so the view doesn't flash
-    /// a reminder before Safari answers.
-    @State private var hasCheckedStatus: Bool
-
-    init() {
-        let initial = ExtensionReports.load()
-        _blocked = State(initialValue: initial.blocked)
-        _bytes = State(initialValue: initial.bytes)
-        _allowedOnEveryWebsite = State(initialValue: initial.allowedOnEveryWebsite)
-        if #available(iOS 26.2, *) {
-            _hasCheckedStatus = State(initialValue: false)
-        } else {
-            _hasCheckedStatus = State(initialValue: true)
-        }
-    }
+    @State private var status = StatusSnapshot(reports: ExtensionReports.load(), permission: .checking)
 
     var body: some View {
         ScrollView {
@@ -84,7 +84,7 @@ struct StatusView: View {
                 if sharedSuiteName != nil {
                     VStack(spacing: 10) {
                         HStack(spacing: 12) {
-                            total(Text(verbatim: blocked.formatted()), label: Text("requests blocked"))
+                            total(Text(verbatim: status.reports.blocked.formatted()), label: Text("requests blocked"))
                             total(Text(verbatim: "≈ " + savedText), label: Text("data saved"))
                         }
                         Text("Totals since you installed Shield. Data saved is an estimate.")
@@ -93,39 +93,36 @@ struct StatusView: View {
                     }
                 }
 
-                if hasCheckedStatus {
-                    if sharedSuiteName == nil, extensionEnabled == true {
-                        // No app group, so no reports: website access can't be known, and reminding
-                        // about it forever would only mislead.
-                        VStack(spacing: 8) {
-                            Label("Shield is on in Safari.", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text("This copy of Shield was signed without its app group, so this window can’t show the totals or whether Shield is allowed on every website. Blocking doesn’t need the app group: just check that “All Websites” is set to Allow in Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        if canOpenSettings {
-                            Button("Open Settings", action: openSettings)
-                        }
-                    } else {
-                        // Without the system's word on it, no report yet means the extension is off.
-                        switch (extensionEnabled ?? (allowedOnEveryWebsite != nil), allowedOnEveryWebsite) {
-                        case (true, true?):
-                            Label("Shield is allowed on every website.", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            if canOpenSettings {
-                                Button("Open Settings", action: openSettings)
-                            }
-                        case (true, _):
-                            reminder(
-                                title: Text("Allow Shield on every website"),
-                                steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, set “All Websites” to Allow. Until then Safari asks site by site, and Shield can’t hide ads on sites it hasn’t been allowed on."))
-                        case (false, _):
-                            reminder(
-                                title: Text("Turn on Shield in Safari"),
-                                steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, turn on “Allow Extension”. Then set “All Websites” to Allow."))
-                        }
+                switch status.permission {
+                case .checking:
+                    statusMessage("Checking website access…", icon: "ellipsis.circle")
+                case .unavailable:
+                    statusMessage("Website access status is unavailable.", icon: "info.circle")
+                case .enabledWithoutReports:
+                    VStack(spacing: 8) {
+                        Label("Shield is on in Safari.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("This copy of Shield was signed without its app group, so this window can’t show the totals or whether Shield is allowed on every website. Blocking doesn’t need the app group: just check that “All Websites” is set to Allow in Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
+                    if canOpenSettings {
+                        Button("Open Settings", action: openSettings)
+                    }
+                case .allowed:
+                    Label("Shield is allowed on every website.", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    if canOpenSettings {
+                        Button("Open Settings", action: openSettings)
+                    }
+                case .needsWebsiteAccess:
+                    reminder(
+                        title: Text("Allow Shield on every website"),
+                        steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, set “All Websites” to Allow. Until then Safari asks site by site, and Shield can’t hide ads on sites it hasn’t been allowed on."))
+                case .disabled:
+                    reminder(
+                        title: Text("Turn on Shield in Safari"),
+                        steps: Text("In Settings → Apps → Safari → Extensions → Shield – Ad & Threat Blocker, turn on “Allow Extension”. Then set “All Websites” to Allow."))
                 }
             }
             .multilineTextAlignment(.center)
@@ -154,20 +151,38 @@ struct StatusView: View {
         }
     }
 
+    @MainActor
     private func refresh() async {
+        let extensionEnabled: Bool?
         if #available(iOS 26.2, *) {
             extensionEnabled = (try? await SFSafariExtensionManager.stateOfExtension(withIdentifier: extensionBundleIdentifier))?.isEnabled
+        } else {
+            extensionEnabled = nil
         }
         guard !Task.isCancelled else { return }
         let reports = ExtensionReports.load()
-        blocked = reports.blocked
-        bytes = reports.bytes
-        allowedOnEveryWebsite = reports.allowedOnEveryWebsite
-        hasCheckedStatus = true
+        // Publish both sources together so SwiftUI never renders a partial refresh.
+        status = StatusSnapshot(
+            reports: reports,
+            permission: PermissionStatus.resolve(
+                extensionEnabled: extensionEnabled,
+                allSites: reports.allowedOnEveryWebsite,
+                hasAppGroup: sharedSuiteName != nil
+            )
+        )
     }
 
     private var savedText: String {
-        Int64(bytes).formatted(.byteCount(style: .file, allowedUnits: [.kb, .mb, .gb], spellsOutZero: false))
+        Int64(status.reports.bytes).formatted(.byteCount(style: .file, allowedUnits: [.kb, .mb, .gb], spellsOutZero: false))
+    }
+
+    @ViewBuilder
+    private func statusMessage(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .foregroundStyle(.secondary)
+        if canOpenSettings {
+            Button("Open Settings", action: openSettings)
+        }
     }
 
     private func total(_ value: Text, label: Text) -> some View {
